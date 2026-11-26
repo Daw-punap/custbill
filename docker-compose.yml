@@ -1,0 +1,97 @@
+services:
+  postgres:
+    image: postgres:15
+    container_name: billing_db
+    environment:
+      POSTGRES_DB: billing_system
+      POSTGRES_USER: billing_admin
+      POSTGRES_PASSWORD: StrongPassword123!
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    networks:
+      - billing_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U billing_admin -d billing_system"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: billing_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - billing_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    container_name: billing_backend
+    environment:
+      DATABASE_URL: postgresql://billing_admin:StrongPassword123!@postgres:5432/billing_system
+      REDIS_URL: redis://redis:6379/0
+      FLASK_ENV: production
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+      - ./backups:/app/backups
+    networks:
+      - billing_network
+    command: gunicorn -w 4 -b 0.0.0.0:5000 --timeout 120 run:app
+
+  celery:
+    build: ./backend
+    container_name: billing_celery
+    environment:
+      DATABASE_URL: postgresql://billing_admin:StrongPassword123!@postgres:5432/billing_system
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - billing_network
+    command: celery -A app.celery worker --loglevel=info
+
+  celery-beat:
+    build: ./backend
+    container_name: billing_celery_beat
+    environment:
+      DATABASE_URL: postgresql://billing_admin:StrongPassword123!@postgres:5432/billing_system
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - billing_network
+    command: celery -A app.celery beat --loglevel=info
+
+  frontend:
+    build: ./frontend
+    container_name: billing_frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - billing_network
+
+networks:
+  billing_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
